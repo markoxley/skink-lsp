@@ -358,6 +358,9 @@ fn keywordHover(word: string) -> string {
     if str.Equal(word, "module") {
         return "```skink\nmodule name\n```\n\nDeclares the module name."
     }
+    if str.Equal(word, "embed") {
+        return "```skink\nembed \"assets\"\n```\n\nDeclares a directory whose files are embedded into the compiled binary."
+    }
     if str.Equal(word, "defer") {
         return "```skink\ndefer funcall()\n```\n\nDefers function execution until the enclosing function returns."
     }
@@ -372,6 +375,51 @@ fn keywordHover(word: string) -> string {
     }
     if str.Equal(word, "select") {
         return "```skink\nselect {\n    case msg := <-ch:\n        ...\n    default:\n        ...\n}\n```\n\nWaits on multiple channel operations."
+    }
+    if str.Equal(word, "switch") {
+        return "```skink\nswitch subject {\n    case value:\n        ...\n    default:\n        ...\n}\n```\n\nBranches on a subject's value (int/enum/string)."
+    }
+    if str.Equal(word, "case") {
+        return "```skink\ncase value:\n```\n\nA branch inside a switch or select statement."
+    }
+    if str.Equal(word, "set") {
+        return "```skink\nset{1, 2, 3}\n```\n\nAn immutable set literal; see std/sets for mutable Set<T>."
+    }
+    if str.Equal(word, "chan") {
+        return "```skink\nmake(chan<int>, capacity)\n```\n\nA typed channel for concurrent communication."
+    }
+    if str.Equal(word, "unsafe") {
+        return "```skink\nunsafe { ... }\n```\n\nA block permitting unchecked operations."
+    }
+    if str.Equal(word, "break") {
+        return "```skink\nbreak\n```\n\nExits the innermost loop."
+    }
+    if str.Equal(word, "continue") {
+        return "```skink\ncontinue\n```\n\nSkips to the next loop iteration."
+    }
+    if str.Equal(word, "else") {
+        return "```skink\nif cond { ... } else { ... }\n```\n\nAlternative branch of an if statement."
+    }
+    if str.Equal(word, "in") {
+        return "```skink\nfor x in items { ... }\n```\n\nIteration/membership keyword (for-in, `in` operator)."
+    }
+    if str.Equal(word, "range") {
+        return "```skink\nfor i in range(n) { ... }\n```\n\nInteger range iteration."
+    }
+    if str.Equal(word, "map") {
+        return "```skink\nmake(map[string]int)\n```\n\nA built-in hash-map type."
+    }
+    if str.Equal(word, "nil") {
+        return "```skink\nnil\n```\n\nThe null/zero value for nullable types."
+    }
+    if str.Equal(word, "comptime") {
+        return "```skink\ncomptime expr\n```\n\nForces compile-time evaluation of an expression."
+    }
+    if str.Equal(word, "where") {
+        return "```skink\n... where constraint\n```\n\nA query/generic constraint clause."
+    }
+    if str.Equal(word, "into") {
+        return "```skink\n... into target\n```\n\nA clause directing results into a target."
     }
     if str.Equal(word, "until") {
         return "```skink\nuntil condition { body }\n```\n\nLoops until the condition becomes true."

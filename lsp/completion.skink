@@ -46,6 +46,7 @@ fn buildKeywords() -> []string {
     kws = append(kws, "import")
     kws = append(kws, "module")
     kws = append(kws, "extern")
+    kws = append(kws, "embed")
     kws = append(kws, "true")
     kws = append(kws, "false")
     kws = append(kws, str.Concat("ni", "l"))
