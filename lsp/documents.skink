@@ -86,6 +86,19 @@ pub fn close(dm: *DocumentManager, uri: string) {
     dm.docs = newDocs
 }
 
+// uris returns the URIs of all currently open documents. Configuration
+// changes use this to republish target-sensitive diagnostics without keeping
+// a second document index in the server.
+pub fn uris(dm: *DocumentManager) -> []string {
+    var out []string
+    for i := 0; i < len(dm.docs); i = i + 1 {
+        if dm.docs[i].isOpen {
+            out = append(out, dm.docs[i].uri)
+        }
+    }
+    return out
+}
+
 // getText returns the current text of a document and whether it was found.
 pub fn getText(dm: *DocumentManager, uri: string) -> (string, bool) {
     idx := findIndex(dm, uri)

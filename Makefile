@@ -55,6 +55,8 @@ check:
 test: build
 	@echo "Running LSP regression tests..."
 	SKINK_LSP=$(abspath $(LSP_BIN)) SKINK_HOME=$(SKINK_HOME) python3 tests/lsp_test.py
+	@echo "Running project-awareness regression tests..."
+	SKINK_LSP=$(abspath $(LSP_BIN)) SKINK_HOME=$(SKINK_HOME) python3 tests/project_test.py
 
 install: build
 	@echo "Installing skink-lsp and skinkfmt to $(BINDIR)..."

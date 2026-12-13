@@ -1,0 +1,94 @@
+// Module project provides per-document Baby-Skink project detection.
+//
+// A nearest skink.toml containing a [baby-skink] section selects the
+// Baby-Skink module overlay and compiler diagnostics for that document. A
+// nearer manifest without the section deliberately shadows parent manifests,
+// keeping host and embedded projects independent inside one workspace.
+module project
+
+import "std/fs"
+import "std/str"
+import "lsp/utils"
+
+// Target describes the language-analysis environment for one document.
+pub struct Target {
+    Baby: bool
+    Root: string
+    ManifestPath: string
+    ModuleHome: string
+}
+
+// stripComment removes a TOML comment while respecting double-quoted strings
+// and backslash escapes. Project detection only needs section headers, but
+// treating quoted hashes correctly avoids false section/key confusion in
+// hand-edited manifests.
+fn stripComment(line: string) -> string {
+    inQuotes := false
+    escaped := false
+    for i := 0; i < str.Len(line); i = i + 1 {
+        c := line[i]
+        if escaped {
+            escaped = false
+            continue
+        }
+        if c == 92 && inQuotes {
+            escaped = true
+            continue
+        }
+        if c == 34 {
+            inQuotes = !inQuotes
+            continue
+        }
+        if c == 35 && !inQuotes {
+            return str.Substr(line, 0, i)
+        }
+    }
+    return line
+}
+
+// hasBabySection reports whether content contains an exact [baby-skink]
+// table header. Array-of-table headers ([[baby-skink]]) are not the project
+// marker. All other manifest syntax is intentionally ignored.
+fn hasBabySection(content: string) -> bool {
+    lines := str.Split(content, "\n")
+    for i := 0; i < len(lines); i = i + 1 {
+        line := str.Trim(stripComment(str.Replace(lines[i], "\r", "")))
+        if str.StartsWith(line, "[[") {
+            continue
+        }
+        if str.Equal(line, "[baby-skink]") {
+            return true
+        }
+    }
+    return false
+}
+
+// forFile resolves the nearest skink.toml for filePath and chooses the
+// module home appropriate for that document. babyHome may be empty when the
+// CLI is unavailable; in that case a Baby-Skink document falls back to the
+// host home so language service degrades rather than disappearing.
+pub fn forFile(filePath: string, hostHome: string, babyHome: string) -> Target {
+    t := Target{Baby: false, Root: "", ManifestPath: "", ModuleHome: hostHome}
+    cur := utils.dirOf(filePath)
+    for {
+        manifest := utils.joinPath(cur, "skink.toml")
+        if utils.fileExists(manifest) {
+            t.Root = cur
+            t.ManifestPath = manifest
+            content, err := fs.ReadAll(manifest)
+            if err.message == "" && hasBabySection(content) {
+                t.Baby = true
+                if str.Len(babyHome) > 0 {
+                    t.ModuleHome = babyHome
+                }
+            }
+            return t
+        }
+        parent := utils.dirOf(cur)
+        if str.Equal(parent, cur) {
+            break
+        }
+        cur = parent
+    }
+    return t
+}

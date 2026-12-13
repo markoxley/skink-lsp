@@ -5,6 +5,7 @@ A Language Server Protocol (LSP) implementation for the [Skink](https://github.c
 ## Features
 
 - **Diagnostics** — Real-time type-checking and error reporting via the in-process resolver and checker
+- **Project-aware embedded support** — Nearest-`skink.toml` target detection, Baby-Skink `mcu/*` module completion, and save-time compiler diagnostics delegated to `baby-skink --check`
 - **Completion** — Keyword, identifier, and snippet completion
 - **Hover** — Type information and documentation for symbols
 - **Document Symbols** — Outline view of functions, structs, enums, and constants
@@ -50,6 +51,17 @@ The `skink-vscode` extension (v0.5.0+) bundles LSP support. Configure it in your
 ```
 
 If `skink.lspPath` is not set, the extension will search for `skink-lsp` on your `PATH`.
+
+#### Baby-Skink projects
+
+Baby-Skink editor integration requires skink-lsp 0.2.123 or newer and the
+skink-vscode 0.6.3 API bridge. When started by an extension that supplies `initializationOptions.babySkink.cliPath`, the server asks that compiler for its module overlay with `baby-skink --print-module-home`. For each document it then resolves the nearest `skink.toml`:
+
+- a manifest containing `[baby-skink]` selects the Baby-Skink module overlay for completion and delegates the expensive save-time check to `baby-skink --check`;
+- a nearer manifest without `[baby-skink]` shadows outer embedded projects, so mixed host/firmware workspaces do not leak target-specific modules across the boundary;
+- documents outside any project use the normal host `SKINK_HOME`.
+
+`initializationOptions.babySkink.moduleHome` may be supplied to override overlay discovery. Configuration notifications also accept `{ "babySkink": { "cliPath": "...", "moduleHome": "..." } }` and republish target-sensitive diagnostics for open documents.
 
 Or configure it manually in `clients.json` for editors that support LSP:
 
@@ -106,7 +118,8 @@ skink-lsp/
 ├── version.skink         Version module
 └── lsp/
     ├── documents.skink   Text document manager (tracks open files)
-    ├── diagnostics.skink Diagnostics provider (uses skink checker)
+    ├── diagnostics.skink Diagnostics provider (host checker / baby-skink delegation)
+    ├── project.skink     Nearest-manifest target detection
     ├── completion.skink  Completion provider (keywords, identifiers, snippets)
     ├── symbols.skink     Document symbol provider (uses parser AST)
     ├── hover.skink       Hover provider (type/declaration info)

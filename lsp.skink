@@ -26,6 +26,7 @@ import "lsp/hover"
 import "lsp/definition"
 import "lsp/formatting"
 import "lsp/utils"
+import "lsp/project"
 import "version"
 
 // POSIX I/O wrappers for stdin/stdout.
@@ -55,6 +56,9 @@ struct Server {
     exit: bool
     rootPath: string
     skinkHome: string
+    babySkinkPath: string
+    babySkinkModuleHome: string
+    discoveredBabyModuleHome: string
     docs: documents.DocumentManager
     nextRequestId: int
 }
@@ -70,6 +74,9 @@ fn newServer() -> Server {
     if int64(s.skinkHome) == 0 || str.Len(s.skinkHome) == 0 {
         s.skinkHome = "/usr/local/lib/skink/std"
     }
+    s.babySkinkPath = ""
+    s.babySkinkModuleHome = ""
+    s.discoveredBabyModuleHome = ""
     s.docs = documents.newDocumentManager()
     s.nextRequestId = 1
     return s
@@ -218,6 +225,93 @@ fn sendNotification(method: string, params: json.Value) {
     libc.free(notifStr)
 }
 
+// ─── Project/Target Configuration ───────────────────────────────────────
+
+// stringOption extracts a string property from obj when present.
+fn stringOption(obj: json.Value, key: string) -> string {
+    v := json.ObjectGet(obj, key)
+    if v.kind != 3 {
+        return ""
+    }
+    return json.AsString(v)
+}
+
+// applyBabyConfig reads the Baby-Skink language-server configuration. The
+// canonical shape is initializationOptions.babySkink.cliPath; flat legacy
+// keys are accepted for compatibility. Configuration notifications are
+// authoritative, so an empty path explicitly disables embedded checking
+// instead of leaving a stale compiler configured.
+fn applyBabyConfig(s: *Server, obj: json.Value) -> bool {
+    hasConfig := objectHas(obj, "babySkinkPath") || objectHas(obj, "babySkinkModuleHome") || objectHas(obj, "babySkink")
+    if !hasConfig {
+        return false
+    }
+    path := stringOption(obj, "babySkinkPath")
+    moduleHome := stringOption(obj, "babySkinkModuleHome")
+    nested := json.ObjectGet(obj, "babySkink")
+    if str.Len(path) == 0 {
+        path = stringOption(nested, "cliPath")
+    }
+    if str.Len(path) == 0 {
+        path = stringOption(nested, "path")
+    }
+    if str.Len(moduleHome) == 0 {
+        moduleHome = stringOption(nested, "moduleHome")
+    }
+    changed := !str.Equal(s.babySkinkPath, path) || !str.Equal(s.babySkinkModuleHome, moduleHome)
+    s.babySkinkPath = path
+    s.babySkinkModuleHome = moduleHome
+    return changed
+}
+
+// objectHas reports whether a JSON object contains key, independently of
+// whether the value is null or an empty string. That distinction matters for
+// configuration notifications: unrelated settings must leave the current
+// compiler untouched, while an explicitly empty Baby-Skink object clears it.
+fn objectHas(obj: json.Value, key: string) -> bool {
+    for i := 0; i < json.ObjectLen(obj); i = i + 1 {
+        name, _ := json.ObjectGetByIndex(obj, i)
+        if str.Equal(name, key) {
+            return true
+        }
+    }
+    return false
+}
+
+// refreshBabyModuleHome discovers the Baby-Skink module overlay once per
+// configured compiler. An explicit moduleHome always wins; otherwise the
+// compiler is authoritative because only it knows whether resources live in
+// a development checkout or an installed <prefix> tree.
+fn refreshBabyModuleHome(s: *Server) {
+    s.discoveredBabyModuleHome = ""
+    if str.Len(s.babySkinkPath) == 0 || str.Len(s.babySkinkModuleHome) > 0 {
+        return
+    }
+    output, rc := os.ExecWithOutput([]string{s.babySkinkPath, "--print-module-home"})
+    if rc != 0 {
+        return
+    }
+    home := str.Trim(output)
+    if str.Len(home) > 0 {
+        s.discoveredBabyModuleHome = home
+    }
+}
+
+// effectiveBabyModuleHome returns the configured or discovered overlay path.
+fn effectiveBabyModuleHome(s: *Server) -> string {
+    if str.Len(s.babySkinkModuleHome) > 0 {
+        return s.babySkinkModuleHome
+    }
+    return s.discoveredBabyModuleHome
+}
+
+// targetForUri resolves the nearest skink.toml for a document and derives
+// the appropriate host/embedded module home. Nearest-manifest shadowing is
+// intentional: mixed workspaces may contain host tools beside firmware.
+fn targetForUri(s: *Server, uri: string) -> project.Target {
+    return project.forFile(documents.uriToPath(uri), s.skinkHome, effectiveBabyModuleHome(s))
+}
+
 // ─── LSP Method Handlers ─────────────────────────────────────────────────
 
 // handleInitialize processes the initialize request.
@@ -235,6 +329,9 @@ fn handleInitialize(s: *Server, id: json.Value, params: json.Value) {
     if rootPathVal.kind == 3 && str.Len(s.rootPath) == 0 {
         s.rootPath = json.AsString(rootPathVal)
     }
+
+    _ = applyBabyConfig(s, json.ObjectGet(params, "initializationOptions"))
+    refreshBabyModuleHome(s)
 
     // Build capabilities object
     // textDocumentSync: use Full document sync (TextDocumentSyncKind = 1).
@@ -393,7 +490,8 @@ fn handleDidSave(s: *Server, params: json.Value) {
 // checker) on a document and publishes diagnostics. Only call this on save:
 // on files that import heavy std modules it takes tens of seconds to minutes.
 fn publishDiagnostics(s: *Server, uri: string) {
-    diags := diagnostics.check(&s.docs, uri, s.skinkHome)
+    target := targetForUri(s, uri)
+    diags := diagnostics.check(&s.docs, uri, target, s.babySkinkPath)
     diagParams := json.FromObject([]string{"uri", "diagnostics"}, []json.Value{json.FromString(uri), diags})
     sendNotification("textDocument/publishDiagnostics", diagParams)
 }
@@ -409,7 +507,10 @@ fn publishLexicalDiagnostics(s: *Server, uri: string) {
 
 // handleCompletion processes textDocument/completion.
 fn handleCompletion(s: *Server, id: json.Value, params: json.Value) {
-    result := completion.provide(&s.docs, params, s.skinkHome)
+    td := json.ObjectGet(params, "textDocument")
+    uri := json.AsString(json.ObjectGet(td, "uri"))
+    target := targetForUri(s, uri)
+    result := completion.provide(&s.docs, params, target.ModuleHome)
     sendResponse(id, result)
 }
 
@@ -628,7 +729,13 @@ fn main() -> int {
         } else if str.Equal(method, "textDocument/semanticTokens/full") {
             handleSemanticTokens(&s, idVal, paramsVal)
         } else if str.Equal(method, "workspace/didChangeConfiguration") {
-            // No-op for now
+            if applyBabyConfig(&s, json.ObjectGet(paramsVal, "settings")) {
+                refreshBabyModuleHome(&s)
+                openUris := documents.uris(&s.docs)
+                for i := 0; i < len(openUris); i = i + 1 {
+                    publishDiagnostics(&s, openUris[i])
+                }
+            }
         } else {
             // Unknown method — send error if this is a request (has an id)
             if idVal.kind != 0 {

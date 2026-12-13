@@ -12,7 +12,9 @@ import "std/resolver"
 import "std/checker"
 import "std/ast"
 import "std/fs"
+import "std/os"
 import "lsp/documents"
+import "lsp/project"
 
 // Skink_fs_mktemp_in creates a uniquely-named 0600 file (O_CREAT|O_EXCL)
 // in the given directory and returns its path as an RC-managed string.
@@ -23,7 +25,7 @@ extern fn Skink_fs_mktemp_in(dir: string, prefix: string, suffix: string) -> str
 
 // check runs the Skink checker on the document with the given URI and
 // returns an array of LSP Diagnostic JSON values.
-pub fn check(dm: *documents.DocumentManager, uri: string, skinkHome: string) -> json.Value {
+pub fn check(dm: *documents.DocumentManager, uri: string, target: project.Target, babySkinkPath: string) -> json.Value {
     text, ok := documents.getText(dm, uri)
     if !ok {
         return json.FromArray([]json.Value{})
@@ -38,7 +40,12 @@ pub fn check(dm: *documents.DocumentManager, uri: string, skinkHome: string) -> 
     }
 
     // Phase 2: Full type-checking via the Skink checker
-    typeDiags := checkTypes(text, uri, skinkHome)
+    var typeDiags []json.Value
+    if target.Baby && str.Len(babySkinkPath) > 0 {
+        typeDiags = checkBabyTypes(text, uri, babySkinkPath)
+    } else {
+        typeDiags = checkTypes(text, uri, target.ModuleHome)
+    }
     for i := 0; i < len(typeDiags); i = i + 1 {
         diags = append(diags, typeDiags[i])
     }
@@ -62,6 +69,99 @@ pub fn checkFast(dm: *documents.DocumentManager, uri: string) -> json.Value {
         return json.FromArray([]json.Value{})
     }
     return json.FromArray(checkLexical(text))
+}
+
+// checkBabyTypes delegates the complete embedded compile check to the
+// baby-skink CLI. The temporary file is written beside the document so the
+// CLI resolves the same nearest skink.toml, board, imports, and module
+// overlay as a real project compile. Only diagnostics whose path is that
+// temporary file are mapped into this document; project-configuration errors
+// are summarized at the top of the file rather than silently dropped.
+fn checkBabyTypes(text: string, uri: string, babySkinkPath: string) -> []json.Value {
+    var diags []json.Value
+    filePath := documents.uriToPath(uri)
+    dir := dirOf(filePath)
+    tmpFile := Skink_fs_mktemp_in(dir, ".skink_lsp_baby_check_", ".lspcheck")
+    if int64(tmpFile) == 0 || str.Len(tmpFile) == 0 {
+        return diags
+    }
+    if !writeFile(tmpFile, text) {
+        removeFile(tmpFile)
+        return diags
+    }
+
+    output, rc := os.ExecWithOutput([]string{babySkinkPath, "--check", tmpFile})
+    removeFile(tmpFile)
+
+    lines := str.Split(output, "\n")
+    firstLine := ""
+    for i := 0; i < len(lines); i = i + 1 {
+        line := str.Trim(str.Replace(lines[i], "\r", ""))
+        if str.Len(line) == 0 {
+            continue
+        }
+        if str.Len(firstLine) == 0 {
+            firstLine = line
+        }
+        diag, ok := parseBabyCheckLine(line, tmpFile)
+        if ok {
+            diags = append(diags, diag)
+        }
+    }
+    if len(diags) == 0 && rc != 0 && str.Len(firstLine) > 0 {
+        diags = append(diags, makeDiagnostic(0, 0, 0, 1, firstLine, 1, "baby-skink"))
+    }
+    return diags
+}
+
+// parseBabyCheckLine parses one compiler diagnostic of the form
+// "<path> <line>:<col>: <message>". It returns no diagnostic for imported
+// files: their positions cannot be represented in the current text document.
+fn parseBabyCheckLine(line: string, tmpFile: string) -> (json.Value, bool) {
+    // The compiler currently emits two source-position spellings depending
+    // on which validation layer found the problem:
+    //   frontend/checker:          <path> <line>:<col>: <message>
+    //   embedded target validation: <path>:<line>:<col>: <message>
+    // Because the temporary path is known exactly, both can be parsed without
+    // guessing where the path ends.
+    lineNo := 0
+    colNo := 0
+    msg := ""
+
+    spacePrefix := str.Concat(tmpFile, " ")
+    colonPrefix := str.Concat(tmpFile, ":")
+    if str.StartsWith(line, spacePrefix) {
+        lineNo, colNo, msg = parseCheckerError(line)
+    } else if str.StartsWith(line, colonPrefix) {
+        rest := str.Substr(line, str.Len(colonPrefix), str.Len(line) - str.Len(colonPrefix))
+        lineSep := str.IndexOf(rest, ":")
+        if lineSep < 0 {
+            return json.Null(), false
+        }
+        colSepRel := str.IndexOf(str.Substr(rest, lineSep + 1, str.Len(rest) - lineSep - 1), ":")
+        if colSepRel < 0 {
+            return json.Null(), false
+        }
+        colSep := lineSep + 1 + colSepRel
+        lineNo = parseInt(str.Substr(rest, 0, lineSep)) - 1
+        colNo = parseInt(str.Substr(rest, lineSep + 1, colSep - lineSep - 1)) - 1
+        msg = str.Trim(str.Substr(rest, colSep + 1, str.Len(rest) - colSep - 1))
+        if lineNo < 0 {
+            lineNo = 0
+        }
+        if colNo < 0 {
+            colNo = 0
+        }
+    } else {
+        return json.Null(), false
+    }
+
+    severity := 1
+    source := "baby-skink"
+    if str.StartsWith(msg, "warning:") {
+        severity = 2
+    }
+    return makeDiagnostic(lineNo, colNo, lineNo, colNo + 1, msg, severity, source), true
 }
 
 // checkLexical performs lightweight lexical analysis to catch basic syntax
