@@ -13,6 +13,7 @@ import "std/parser"
 import "std/ast"
 import "lsp/documents"
 import "lsp/utils"
+import "std/resolver"
 
 // Snippet definitions: label, insertText, description
 struct Snippet {
@@ -729,6 +730,21 @@ fn findModuleDecls(decls: []ast.Stmt, mod: string, baseDir: string, skinkHome: s
 fn resolveImportPath(importPath: string, baseDir: string, skinkHome: string) -> string {
     if str.StartsWith(importPath, "C:") {
         return ""
+    }
+    // Third-party `mod/<owner>/<repo>[@version]` imports resolve through the
+    // scales package cache — delegate to the canonical resolver's exported
+    // helper so the cache-root discovery and version selection stay in one
+    // place. On failure the @version suffix is stripped and the local
+    // vendor//.skink/cache walk below still applies (mirrors resolveImport).
+    if str.StartsWith(importPath, "mod/") {
+        modCandidate := resolver.ResolveModImportPath(importPath, baseDir, skinkHome)
+        if str.Len(modCandidate) > 0 {
+            return modCandidate
+        }
+        atIdx := str.IndexOf(importPath, "@")
+        if atIdx >= 0 {
+            importPath = str.Substr(importPath, 0, atIdx)
+        }
     }
     if str.Equal(importPath, "testing") {
         importPath = "std/testing"
